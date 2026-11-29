@@ -1,7 +1,13 @@
-// Vathy: talks to your Worker (no keys for users), keeps the login token, and shows "My plan".
+// Vathy: talks to your Worker (no keys for users), keeps the login token, shows "My plan" and the owner's "Admin".
 (function () {
   const WORKER = "https://vathy-proxy.sgunagugan.workers.dev";   // your Worker address (no slash at the end)
   if (WORKER.includes("YOUR-WORKER-URL")) return;                  // not set up yet: keep the key boxes as they are
+
+  // ----- Pro plan payment details: fill these in -----
+  const AMOUNT = 99;                             // price in rupees (each payment gives 30 days)
+  const PRICE = "\u20B9" + AMOUNT;
+  const UPI_ID = "sabavathy143@okhdfcbank";                  // your UPI ID, e.g. name@oksbi
+  const WHATSAPP = "919786625785";       // digits with country code, e.g. 919876543210
 
   const SKEY = "vathy_session";
   const realFetch = window.fetch.bind(window);
@@ -28,7 +34,7 @@
     try {
       const r = await realFetch(WORKER + "/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential: credential }) });
       const d = await r.json();
-      if (r.ok && d.session) { try { localStorage.setItem(SKEY, d.session); } catch (e) {} }
+      if (r.ok && d.session) { try { localStorage.setItem(SKEY, d.session); } catch (e) {} checkOwner(); }
       else setStatus((d.error && d.error.message) || "Sign-in check failed.");
     } catch (e) { setStatus("Could not reach the Vathy server."); }
   }
@@ -43,59 +49,130 @@
   hideKeyBoxes();
   window.addEventListener("load", () => {
     hideKeyBoxes();
-    setTimeout(() => { if (typeof user !== "undefined" && user && !session()) setStatus("Please sign out and sign in once more to finish setting up."); }, 1000);
+    setTimeout(() => {
+      if (typeof user !== "undefined" && user && !session()) setStatus("Please sign out and sign in once more to finish setting up.");
+      checkOwner();
+    }, 1000);
   });
   setTimeout(hideKeyBoxes, 800);
 
-  // ---------- My plan (menu item and screen) ----------
+  // ---------- Styles ----------
   const css = document.createElement("style");
   css.textContent = `
-    #planPanel { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; overflow-y: auto; }
-    #planPanel[hidden] { display: none; }
-    #planPanel .ph { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-weight: 600; }
-    #planPanel .ph button { background: none; border: 0; color: var(--muted); font-size: 22px; cursor: pointer; padding: 0 6px; }
-    #planPanel .pb { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-    #planPanel .pcard { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-    #planPanel .pbig { font-size: 22px; font-weight: 700; }
-    #planPanel .pm { color: var(--muted); font-size: 14px; }
+    .ppanel { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; overflow-y: auto; }
+    .ppanel[hidden] { display: none; }
+    .ppanel .ph { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-weight: 600; }
+    .ppanel .ph button { background: none; border: 0; color: var(--muted); font-size: 22px; cursor: pointer; padding: 0 6px; }
+    .ppanel .pb { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .ppanel .pcard { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .ppanel .pbig { font-size: 22px; font-weight: 700; }
+    .ppanel .pm { color: var(--muted); font-size: 14px; margin-top: 2px; }
+    .ppanel .plink, .ppanel .pbtn { display: block; text-align: center; margin-top: 10px; padding: 11px 14px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: inherit; text-decoration: none; cursor: pointer; }
+    .ppanel .pbtn.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+    .ppanel .prow { display: flex; gap: 8px; }
+    .ppanel .prow > * { flex: 1; min-width: 0; margin-top: 0; }
+    .ppanel .urow { text-align: left; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 10px 12px; border-radius: 10px; font: inherit; cursor: pointer; }
+    .ppanel .ulist { display: flex; flex-direction: column; gap: 6px; }
   `;
   document.head.append(css);
-  const panel = document.createElement("div"); panel.id = "planPanel"; panel.hidden = true;
-  const head = document.createElement("div"); head.className = "ph";
-  const ttl = document.createElement("span"); ttl.textContent = "My plan";
-  const close = document.createElement("button"); close.textContent = "\u2715"; close.setAttribute("aria-label", "Close");
-  head.append(ttl, close);
-  const pb = document.createElement("div"); pb.className = "pb";
-  panel.append(head, pb);
-  document.body.append(panel);
-  close.addEventListener("click", () => { panel.hidden = true; });
 
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  function makePanel(id, title) {
+    const p = mk("div", "ppanel"); p.id = id; p.hidden = true;
+    const h = mk("div", "ph"), t = mk("span", "", title), c = mk("button", "", "\u2715"); c.setAttribute("aria-label", "Close");
+    h.append(t, c);
+    const b = mk("div", "pb"); p.append(h, b); document.body.append(p);
+    c.addEventListener("click", () => { p.hidden = true; });
+    return { panel: p, body: b };
+  }
   function card(big, lines) {
-    const c = document.createElement("div"); c.className = "pcard";
-    const b = document.createElement("div"); b.className = "pbig"; b.textContent = big; c.append(b);
-    lines.forEach(t => { const p = document.createElement("div"); p.className = "pm"; p.textContent = t; c.append(p); });
+    const c = mk("div", "pcard"); c.append(mk("div", "pbig", big));
+    lines.forEach(t => c.append(mk("div", "pm", t)));
+    return c;
+  }
+  const link = (label, href) => { const a = mk("a", "plink", label); a.href = href; a.target = "_blank"; a.rel = "noopener"; return a; };
+  const dateOf = ts => new Date(ts * 1000).toLocaleDateString();
+
+  // ---------- My plan ----------
+  const plan = makePanel("planPanel", "My plan");
+  function payCard(email, renew) {
+    const ready = !UPI_ID.startsWith("YOUR");
+    const c = card((renew ? "Renew Pro: " : "Get Pro: ") + PRICE + " per month", ["Longer code and answers, a stronger AI and higher daily limits. Each payment gives 30 days."]);
+    if (!ready) { c.append(mk("div", "pm", "Pro is coming soon.")); return c; }
+    c.append(mk("div", "pm", "1. Pay " + PRICE + " with UPI. 2. Send the payment screenshot on WhatsApp. 3. Pro is switched on within about a day."));
+    c.append(link("Pay " + PRICE + " with UPI", "upi://pay?pa=" + encodeURIComponent(UPI_ID) + "&pn=Vathy&am=" + AMOUNT + "&cu=INR&tn=" + encodeURIComponent("Vathy Pro " + email)));
+    if (!WHATSAPP.startsWith("YOUR")) c.append(link("I have paid: send proof", "https://wa.me/" + WHATSAPP + "?text=" + encodeURIComponent("I paid " + PRICE + " for Vathy Pro. My account: " + email)));
     return c;
   }
   async function showPlan() {
-    panel.hidden = false; pb.textContent = "Loading...";
+    plan.panel.hidden = false; plan.body.textContent = "Loading...";
     try {
       const r = await post("/me", {}), d = await r.json();
-      if (!r.ok) { pb.textContent = (d.error && d.error.message) || "Could not load your plan."; return; }
-      pb.textContent = "";
-      const until = d.plan_until ? " until " + new Date(d.plan_until * 1000).toLocaleDateString() : "";
-      pb.append(
-        card(d.plan === "pro" ? "Pro" + until : "Free", [d.email]),
+      if (!r.ok) { plan.body.textContent = (d.error && d.error.message) || "Could not load your plan."; return; }
+      plan.body.textContent = "";
+      const left = d.plan_until ? Math.ceil((d.plan_until * 1000 - Date.now()) / 86400000) : 0;
+      plan.body.append(
+        card(d.plan === "pro" ? "Pro" + (d.plan_until ? " until " + dateOf(d.plan_until) : "") : "Free",
+          [d.email].concat(d.plan_until ? [left + " day" + (left === 1 ? "" : "s") + " left"] : [])),
         card("AI requests today", [d.used.ai + " of " + d.limits.ai + " used"]),
         card("Web searches today", [d.used.search + " of " + d.limits.search + " used"]),
-        card("Limits reset", ["Every day at midnight UTC."]),
-        card("Pro plan", ["Longer code and answers, a stronger AI and higher daily limits. Coming soon."])
+        card("Limits reset", ["Every day at midnight UTC."])
       );
-    } catch (e) { pb.textContent = "Could not reach the Vathy server."; }
+      if (d.plan === "free" || (d.plan_until && left <= 5)) plan.body.append(payCard(d.email, d.plan === "pro"));
+    } catch (e) { plan.body.textContent = "Could not reach the Vathy server."; }
   }
+
+  // ---------- Admin (owner only): give or remove Pro ----------
+  const adm = makePanel("admPanel", "Admin");
+  const emailIn = mk("input"); emailIn.type = "email"; emailIn.placeholder = "Customer's Google email"; emailIn.autocomplete = "off"; emailIn.autocapitalize = "none";
+  const daysIn = mk("input"); daysIn.type = "number"; daysIn.value = "30"; daysIn.min = "1"; daysIn.max = "366";
+  const give = mk("button", "pbtn", "Give Pro"), take = mk("button", "pbtn ghost", "Remove Pro");
+  const msg = mk("div", "pm"), listTitle = mk("div", "pbig", "Recent users"), ulist = mk("div", "ulist");
+  const row = mk("div", "prow"); row.append(give, take);
+  const dayRow = mk("div", "pm", "Days of Pro to give (a payment of " + PRICE + " = 30):");
+  adm.body.append(emailIn, dayRow, daysIn, row, msg, listTitle, ulist);
+  async function loadUsers() {
+    ulist.textContent = "Loading...";
+    try {
+      const r = await post("/admin/users", {}), d = await r.json();
+      ulist.textContent = "";
+      (d.users || []).forEach(u => {
+        const b = mk("button", "urow", (u.name || u.email) + "\n" + u.email + " \u2022 " + u.plan + (u.plan_until ? " until " + dateOf(u.plan_until) : ""));
+        b.style.whiteSpace = "pre-line";
+        b.addEventListener("click", () => { emailIn.value = u.email; });
+        ulist.append(b);
+      });
+    } catch (e) { ulist.textContent = "Could not load users."; }
+  }
+  async function act(path, text) {
+    msg.textContent = "Working...";
+    try {
+      const r = await post(path, { email: emailIn.value, days: daysIn.value }), d = await r.json();
+      msg.textContent = r.ok ? text(d) : ((d.error && d.error.message) || "Failed.");
+      if (r.ok) loadUsers();
+    } catch (e) { msg.textContent = "Could not reach the Vathy server."; }
+  }
+  give.addEventListener("click", () => act("/admin/grant", d => d.email + " has Pro until " + dateOf(d.plan_until) + "."));
+  take.addEventListener("click", () => act("/admin/revoke", d => d.email + " is back on the Free plan."));
+
+  // ---------- Menu items ----------
   const menu = document.getElementById("menu");
   if (menu) {
-    const b = document.createElement("button"); b.textContent = "My plan";
+    const b = mk("button", "", "My plan");
     b.addEventListener("click", () => { menu.hidden = true; showPlan(); });
     menu.append(b);
+  }
+  let adminAdded = false;
+  async function checkOwner() {
+    if (adminAdded || !menu || !session()) return;
+    try {
+      const r = await post("/me", {}), d = await r.json();
+      if (r.ok && d.owner) {
+        adminAdded = true;
+        const b = mk("button", "", "Admin");
+        b.addEventListener("click", () => { menu.hidden = true; msg.textContent = ""; adm.panel.hidden = false; loadUsers(); });
+        menu.append(b);
+      }
+    } catch (e) {}
   }
 })();
