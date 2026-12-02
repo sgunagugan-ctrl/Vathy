@@ -129,8 +129,9 @@
   const give = mk("button", "pbtn", "Give Pro"), take = mk("button", "pbtn ghost", "Remove Pro");
   const msg = mk("div", "pm"), listTitle = mk("div", "pbig", "Recent users"), ulist = mk("div", "ulist");
   const row = mk("div", "prow"); row.append(give, take);
+  const del = mk("button", "pbtn ghost", "Delete user"); del.style.color = "#ef4444"; del.style.borderColor = "#ef4444";
   const dayRow = mk("div", "pm", "Days of Pro to give (a payment of " + PRICE + " = 30):");
-  adm.body.append(emailIn, dayRow, daysIn, row, msg, listTitle, ulist);
+  adm.body.append(emailIn, dayRow, daysIn, row, del, msg, listTitle, ulist);
   async function loadUsers() {
     ulist.textContent = "Loading...";
     try {
@@ -154,6 +155,11 @@
   }
   give.addEventListener("click", () => act("/admin/grant", d => d.email + " has Pro until " + dateOf(d.plan_until) + "."));
   take.addEventListener("click", () => act("/admin/revoke", d => d.email + " is back on the Free plan."));
+  del.addEventListener("click", () => {
+    if (!emailIn.value.trim()) { msg.textContent = "Tap a user in the list first."; return; }
+    if (!confirm("Delete " + emailIn.value.trim() + " from Vathy? Their plan and usage are removed. They are NOT blocked and can sign in again.")) return;
+    act("/admin/delete", d => { emailIn.value = ""; return d.email + " was deleted."; });
+  });
 
   // ---------- Menu items ----------
   const menu = document.getElementById("menu");
