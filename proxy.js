@@ -6,8 +6,8 @@
   // ----- Pro plan payment details: fill these in -----
   const AMOUNT = 99;                             // price in rupees (each payment gives 30 days)
   const PRICE = "\u20B9" + AMOUNT;
-  const UPI_ID = "sabavathy143@okhdfcbank";                  // your UPI ID, e.g. name@oksbi
-  const WHATSAPP = "919786625785";       // digits with country code, e.g. 919876543210
+  const UPI_ID = "YOUR-UPI-ID";                  // your UPI ID, e.g. name@oksbi
+  const WHATSAPP = "YOUR-WHATSAPP-NUMBER";       // digits with country code, e.g. 919876543210
 
   const SKEY = "vathy_session";
   const realFetch = window.fetch.bind(window);
@@ -52,6 +52,7 @@
     setTimeout(() => {
       if (typeof user !== "undefined" && user && !session()) setStatus("Please sign out and sign in once more to finish setting up.");
       checkOwner();
+      if (/[?&]paid=1(&|$)/.test(window.location.search) && session()) watchPayment();
     }, 1000);
   });
   setTimeout(hideKeyBoxes, 800);
@@ -95,10 +96,26 @@
 
   // ---------- My plan ----------
   const plan = makePanel("planPanel", "My plan");
-  function payCard(email, renew) {
-    const ready = !UPI_ID.startsWith("YOUR");
+  let lastUntil = 0;
+  function payCard(email, renew, pay) {
     const c = card((renew ? "Renew Pro: " : "Get Pro: ") + PRICE + " per month", ["Longer code and answers, a stronger AI and higher daily limits. Each payment gives 30 days."]);
-    if (!ready) { c.append(mk("div", "pm", "Pro is coming soon.")); return c; }
+    if (pay) {                                                      // automatic payment through Razorpay
+      c.append(mk("div", "pm", "Pay securely with UPI or card. Pro switches on by itself within about a minute."));
+      const b = mk("button", "pbtn", "Pay " + PRICE + " now"), note = mk("div", "pm");
+      b.addEventListener("click", async () => {
+        b.disabled = true; note.textContent = "Opening the payment page...";
+        try {
+          try { localStorage.setItem("vathy_pro_before", String(lastUntil)); } catch (_) {}
+          const r = await post("/pay/create", {}), d = await r.json();
+          if (r.ok && d.url) { window.location.href = d.url; return; }
+          note.textContent = (d.error && d.error.message) || "Could not start the payment.";
+        } catch (e) { note.textContent = "Could not reach the Vathy server."; }
+        b.disabled = false;
+      });
+      c.append(b, note);
+      return c;
+    }
+    if (UPI_ID.startsWith("YOUR")) { c.append(mk("div", "pm", "Pro is coming soon.")); return c; }   // manual UPI way
     c.append(mk("div", "pm", "1. Pay " + PRICE + " with UPI. 2. Send the payment screenshot on WhatsApp. 3. Pro is switched on within about a day."));
     c.append(link("Pay " + PRICE + " with UPI", "upi://pay?pa=" + encodeURIComponent(UPI_ID) + "&pn=Vathy&am=" + AMOUNT + "&cu=INR&tn=" + encodeURIComponent("Vathy Pro " + email)));
     if (!WHATSAPP.startsWith("YOUR")) c.append(link("I have paid: send proof", "https://wa.me/" + WHATSAPP + "?text=" + encodeURIComponent("I paid " + PRICE + " for Vathy Pro. My account: " + email)));
@@ -110,6 +127,7 @@
       const r = await post("/me", {}), d = await r.json();
       if (!r.ok) { plan.body.textContent = (d.error && d.error.message) || "Could not load your plan."; return; }
       plan.body.textContent = "";
+      lastUntil = d.plan_until || 0;
       const left = d.plan_until ? Math.ceil((d.plan_until * 1000 - Date.now()) / 86400000) : 0;
       plan.body.append(
         card(d.plan === "pro" ? "Pro" + (d.plan_until ? " until " + dateOf(d.plan_until) : "") : "Free",
@@ -118,8 +136,23 @@
         card("Web searches today", [d.used.search + " of " + d.limits.search + " used"]),
         card("Limits reset", ["Every day at midnight UTC."])
       );
-      if (d.plan === "free" || (d.plan_until && left <= 5)) plan.body.append(payCard(d.email, d.plan === "pro"));
+      if (d.plan === "free" || (d.plan_until && left <= 5)) plan.body.append(payCard(d.email, d.plan === "pro", d.pay));
     } catch (e) { plan.body.textContent = "Could not reach the Vathy server."; }
+  }
+
+  // ---------- After paying: wait until Pro switches on ----------
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function watchPayment() {
+    try { window.history.replaceState(null, "", window.location.pathname); } catch (e) {}
+    let before = 0; try { before = Number(localStorage.getItem("vathy_pro_before")) || 0; } catch (e) {}
+    plan.panel.hidden = false; plan.body.textContent = "";
+    plan.body.append(card("Checking your payment...", ["This takes up to a minute. Please keep this page open."]));
+    for (let i = 0; i < 20; i++) {
+      try { const r = await post("/me", {}), d = await r.json(); if (r.ok && d.plan === "pro" && (d.plan_until || 0) > before) { showPlan(); return; } } catch (e) {}
+      await sleep(3000);
+    }
+    plan.body.textContent = "";
+    plan.body.append(card("Payment not confirmed yet", ["If you paid, Pro appears soon. Open the menu and tap My plan to check again, or message the owner with your payment details."]));
   }
 
   // ---------- Admin (owner only): give or remove Pro ----------
@@ -128,10 +161,11 @@
   const daysIn = mk("input"); daysIn.type = "number"; daysIn.value = "30"; daysIn.min = "1"; daysIn.max = "366";
   const give = mk("button", "pbtn", "Give Pro"), take = mk("button", "pbtn ghost", "Remove Pro");
   const msg = mk("div", "pm"), listTitle = mk("div", "pbig", "Recent users"), ulist = mk("div", "ulist");
+  const payTitle = mk("div", "pbig", "Recent payments"), plist = mk("div", "ulist");
   const row = mk("div", "prow"); row.append(give, take);
   const del = mk("button", "pbtn ghost", "Delete user"); del.style.color = "#ef4444"; del.style.borderColor = "#ef4444";
   const dayRow = mk("div", "pm", "Days of Pro to give (a payment of " + PRICE + " = 30):");
-  adm.body.append(emailIn, dayRow, daysIn, row, del, msg, listTitle, ulist);
+  adm.body.append(emailIn, dayRow, daysIn, row, del, msg, listTitle, ulist, payTitle, plist);
   async function loadUsers() {
     ulist.textContent = "Loading...";
     try {
@@ -145,12 +179,21 @@
       });
     } catch (e) { ulist.textContent = "Could not load users."; }
   }
+  async function loadPayments() {
+    plist.textContent = "Loading...";
+    try {
+      const r = await post("/admin/payments", {}), d = await r.json();
+      plist.textContent = "";
+      if (!(d.payments || []).length) plist.append(mk("div", "pm", "No automatic payments yet."));
+      (d.payments || []).forEach(x => plist.append(mk("div", "pm", "\u20B9" + (x.amount / 100) + " \u2022 " + x.email + " \u2022 " + dateOf(x.created) + " \u2022 Pro until " + dateOf(x.plan_until))));
+    } catch (e) { plist.textContent = "Could not load payments."; }
+  }
   async function act(path, text) {
     msg.textContent = "Working...";
     try {
       const r = await post(path, { email: emailIn.value, days: daysIn.value }), d = await r.json();
       msg.textContent = r.ok ? text(d) : ((d.error && d.error.message) || "Failed.");
-      if (r.ok) loadUsers();
+      if (r.ok) { loadUsers(); loadPayments(); }
     } catch (e) { msg.textContent = "Could not reach the Vathy server."; }
   }
   give.addEventListener("click", () => act("/admin/grant", d => d.email + " has Pro until " + dateOf(d.plan_until) + "."));
@@ -176,7 +219,7 @@
       if (r.ok && d.owner) {
         adminAdded = true;
         const b = mk("button", "", "Admin");
-        b.addEventListener("click", () => { menu.hidden = true; msg.textContent = ""; adm.panel.hidden = false; loadUsers(); });
+        b.addEventListener("click", () => { menu.hidden = true; msg.textContent = ""; adm.panel.hidden = false; loadUsers(); loadPayments(); });
         menu.append(b);
       }
     } catch (e) {}
